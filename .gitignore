@@ -3,4 +3,5 @@ __pycache__/
 .python-version
 .env
 *.missing.json
+opensubsonic-song-cache.json
 *.xml
