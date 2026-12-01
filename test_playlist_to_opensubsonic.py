@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import playlist_to_navidrome as tool
+import playlist_to_opensubsonic as tool
 
 
 class ColorTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class PlistTests(unittest.TestCase):
             path = Path(directory) / "favorites.xml"
             with path.open("wb") as output:
                 plistlib.dump(library, output)
-            with self.assertRaises(tool.NavidromeError):
+            with self.assertRaises(tool.OpenSubsonicError):
                 tool.parse_plist(path, "Missing")
 
 
@@ -66,7 +66,7 @@ class MatchingTests(unittest.TestCase):
         )
 
     def test_search_accepts_exact_title_and_artist(self):
-        client = tool.NavidromeClient("https://music.example.com", "alice", "secret")
+        client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
         response = {
             "status": "ok",
             "searchResult3": {
@@ -101,7 +101,7 @@ class MatchingTests(unittest.TestCase):
                     }
                 }).encode("utf-8")
 
-        client = tool.NavidromeClient("https://music.example.com", "alice", "secret")
+        client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
         with patch("urllib.request.urlopen", return_value=FakeResponse()):
             client.post("ping", client.common_parameters())
 
@@ -113,7 +113,7 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(status, "ok")
 
     def test_add_song_updates_one_playlist_song(self):
-        client = tool.NavidromeClient("https://music.example.com", "alice", "secret")
+        client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
         with patch.object(client, "post", return_value={"status": "ok"}) as post:
             client.add_song("8000", "3000")
 
@@ -121,6 +121,92 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(endpoint, "updatePlaylist")
         self.assertEqual(params["playlistId"], "8000")
         self.assertEqual(params["songIdToAdd"], "3000")
+
+    def test_add_songs_batches_playlist_ids(self):
+        client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
+        song_ids = [str(index) for index in range(50)]
+        with patch.object(client, "post", return_value={"status": "ok"}) as post:
+            client.add_songs("8000", song_ids)
+
+        endpoint, params = post.call_args.args
+        self.assertEqual(endpoint, "updatePlaylist")
+        self.assertEqual(params["playlistId"], "8000")
+        self.assertEqual(params["songIdToAdd"], song_ids)
+
+
+class CacheTests(unittest.TestCase):
+    def test_song_cache_round_trip_and_server_binding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.json"
+            tool.save_song_cache(
+                path,
+                "https://music.example.com/rest",
+                [{"id": "42", "title": "Loser", "artist": "Beck", "album": "Mellow Gold"}],
+            )
+            cache = tool.load_song_cache(path, "https://music.example.com/rest")
+        self.assertEqual(len(cache["songs"]), 1)
+        self.assertEqual(cache["songs"][0]["id"], "42")
+
+    def test_cache_rejects_different_server(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.json"
+            tool.save_song_cache(path, "https://one.example.com/rest", [])
+            with self.assertRaises(tool.OpenSubsonicError):
+                tool.load_song_cache(path, "https://two.example.com/rest")
+
+    def test_find_cached_song_matches_track(self):
+        songs = [
+            {"id": "42", "title": "Loser", "artist": "Beck", "album": "Mellow Gold"}
+        ]
+        song_id = tool.find_cached_song(
+            {"Name": "Loser", "Artist": "Beck", "Album": "Mellow Gold"},
+            songs,
+        )
+        self.assertEqual(song_id, "42")
+
+    def test_cached_index_match_is_fast_and_deterministic(self):
+        songs = [
+            {"id": "42", "title": "Loser", "artist": "Beck", "album": "Mellow Gold"}
+        ]
+        index = tool.build_song_cache_index(songs)
+        song_id, score, candidates = tool.find_cached_song_index(
+            {"Name": "Loser", "Artist": "Beck", "Album": "Mellow Gold"},
+            index,
+        )
+        self.assertEqual(song_id, "42")
+        self.assertEqual(score, 1.0)
+        self.assertEqual(candidates, 1)
+
+    def test_missing_cache_is_built_automatically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.json"
+            client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
+            songs = [{"id": "42", "title": "Loser", "artist": "Beck", "album": "Mellow Gold"}]
+            with patch.object(client, "update_song_cache", return_value=songs):
+                cache, was_built = tool.ensure_song_cache(client, path)
+
+            self.assertTrue(was_built)
+            self.assertEqual(cache["songs"], songs)
+            self.assertTrue(path.is_file())
+
+    def test_cache_update_starts_at_ten_thousand(self):
+        client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")
+        song_counts = []
+
+        def fake_post(endpoint, params):
+            song_counts.append(params["songCount"])
+            return {
+                "status": "ok",
+                "searchResult3": {
+                    "song": [],
+                },
+            }
+
+        with patch.object(client, "post", side_effect=fake_post):
+            songs = client.update_song_cache()
+
+        self.assertEqual(songs, [])
+        self.assertEqual(song_counts, [10000])
 
 
 if __name__ == "__main__":

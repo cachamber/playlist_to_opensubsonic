@@ -1,19 +1,19 @@
-# playlist-to-navidrome
+# playlist-to-opensubsonic
 
-A dependency-free command line utility that imports an iTunes/Apple XML playlist into Navidrome through the OpenSubsonic API.
+A dependency-free command line utility that imports an iTunes/Apple XML playlist into any server that supports the OpenSubsonic API.
 
 ## Install
 
 Python 3.8 or newer is required.
 
 ```bash
-chmod +x playlist_to_navidrome.py
+chmod +x playlist_to_opensubsonic.py
 ```
 
 ## Usage
 
 ```bash
-./playlist_to_navidrome.py "Chambers Music-Playlist.xml" \
+./playlist_to_opensubsonic.py "My-Playlist.xml" \
   --server https://music.example.com \
   --username alice \
   --prompt-password
@@ -21,9 +21,9 @@ chmod +x playlist_to_navidrome.py
 
 By default:
 
-- the new Navidrome playlist is named from the XML filename stem
+- the new OpenSubsonic playlist is named from the XML filename stem
 - the first Apple playlist in the file is imported
-- unmatched tracks are written to `Chambers Music-Playlist.missing.json`
+- unmatched tracks are written to `My-Playlist.missing.json`
 
 Use `--name` to choose another playlist name, `--source-playlist` to select a named source playlist, and `--missing-file` to choose the unmatched output file.
 
@@ -34,11 +34,11 @@ Use `--color` to enable ANSI colors for progress, match status, unmatched entrie
 The normal output includes elapsed time for each track search and a timing summary for XML parsing, searches, unmatched-file writing, and the complete run. With `--debug`, each API call is also listed with its HTTP round-trip duration and status.
 
 ```bash
-./playlist_to_navidrome.py "Chambers Music-Playlist.xml" \
+./playlist_to_opensubsonic.py "My-Playlist.xml" \
   --server https://music.example.com \
-  --api-key "$NAVIDROME_API_KEY" \
-  --name "Chambers Music" \
-  --source-playlist "Chambers Music" \
+  --api-key "$OPENSUBSONIC_API_KEY" \
+  --name "My OpenSubsonic Playlist" \
+  --source-playlist "My Source Playlist" \
   --missing-file unmatched.json
 ```
 
@@ -46,14 +46,30 @@ For password authentication, `--password` is supported, but `--prompt-password` 
 
 The utility can also read these environment variables:
 
-- `NAVIDROME_URL`
-- `NAVIDROME_USERNAME`
-- `NAVIDROME_PASSWORD`
-- `NAVIDROME_API_KEY`
-- `NAVIDROME_DEBUG=true`
+- `OPENSUBSONIC_URL`
+- `OPENSUBSONIC_USERNAME`
+- `OPENSUBSONIC_PASSWORD`
+- `OPENSUBSONIC_API_KEY`
+- `OPENSUBSONIC_DEBUG=true`
 
 ## Matching
 
-The utility searches Navidrome using the track title and artist, then requires close title and artist matches. Unmatched entries are saved as JSON with their original iTunes track fields.
+The utility searches the OpenSubsonic server using the track title and artist, then requires close title and artist matches. Unmatched entries are saved as JSON with their original iTunes track fields.
 
-Before importing, the utility looks for an existing Navidrome playlist with the destination name. If found, it loads its current songs and skips XML entries that resolve to a song already in that playlist. Otherwise, it creates an empty destination playlist. Each newly matched song is added immediately with `updatePlaylist`; songs are not submitted as one large batch.
+Before importing, the utility looks for an existing OpenSubsonic playlist with the destination name. If found, it loads its current songs and skips XML entries that resolve to a song already in that playlist. Otherwise, it creates an empty destination playlist. Newly matched songs are submitted in batches of at most 50 with `updatePlaylist`.
+
+Normal imports use `opensubsonic-song-cache.json` for matching and do not make a search call for each track. If the cache is missing, the utility builds it automatically on the first run. Refresh the server cache explicitly:
+
+Cache pagination starts with `songCount=10000`. When the server returns fewer songs than requested or rejects a page as too large, the utility lowers the page size and continues.
+
+```bash
+./playlist_to_opensubsonic.py "My-Playlist.xml" \
+  --server https://music.example.com \
+  --username alice \
+  --prompt-password \
+  --update-cache
+```
+
+Use `--cache-file` to store or select a different cache. The cache is server-specific; it must belong to the configured OpenSubsonic URL.
+
+`--debug` reports cache-index build time, each cache lookup's duration and candidate count, and the duration of every API call. This separates local matching cost from playlist lookup and update round trips.
