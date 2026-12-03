@@ -2,7 +2,9 @@ import json
 import plistlib
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import playlist_to_opensubsonic as tool
@@ -16,6 +18,33 @@ class ColorTests(unittest.TestCase):
         colored = tool.colorize("matched", True, "green")
         self.assertTrue(colored.startswith("\033[32m"))
         self.assertTrue(colored.endswith("\033[0m"))
+
+
+class TitleMatchingTests(unittest.TestCase):
+    def test_removes_parenthesized_year_remaster(self):
+        self.assertEqual(
+            tool.remove_year_remaster("Heroes (2017 Remaster)"),
+            "Heroes",
+        )
+
+    def test_removes_bracketed_year_remastered_variant(self):
+        self.assertEqual(
+            tool.remove_year_remaster("Heroes [2017 Remastered]"),
+            "Heroes",
+        )
+
+    def test_remaster_suffix_matches_cached_title(self):
+        songs = [
+            {"id": "42", "title": "Heroes", "artist": "David Bowie", "album": "Heroes"}
+        ]
+        index = tool.build_song_cache_index(songs)
+        song_id, score, candidates = tool.find_cached_song_index(
+            {"Name": "Heroes (2017 Remaster)", "Artist": "David Bowie", "Album": "Heroes"},
+            index,
+        )
+        self.assertEqual(song_id, "42")
+        self.assertEqual(score, 1.0)
+        self.assertEqual(candidates, 1)
 
 
 class PlistTests(unittest.TestCase):
@@ -188,6 +217,24 @@ class CacheTests(unittest.TestCase):
             self.assertTrue(was_built)
             self.assertEqual(cache["songs"], songs)
             self.assertTrue(path.is_file())
+
+    def test_standalone_cache_update_exits_without_xml(self):
+        cache = {"server": "https://music.example.com/rest", "songs": [{"id": "42"}]}
+        output = StringIO()
+        with patch.object(
+            tool,
+            "ensure_song_cache",
+            return_value=(cache, True),
+        ):
+            with redirect_stdout(output):
+                exit_code = tool.main([
+                    "--server", "https://music.example.com",
+                    "--api-key", "test-key",
+                    "--update-cache",
+                ])
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Updated cache", output.getvalue())
 
     def test_cache_update_starts_at_ten_thousand(self):
         client = tool.OpenSubsonicClient("https://music.example.com", "alice", "secret")

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import secrets
 import sys
 import time
@@ -37,6 +38,16 @@ def normalize(value):
         return ""
     text = unicodedata.normalize("NFKC", str(value)).casefold()
     return "".join(char for char in text if char.isalnum() or char.isspace()).strip()
+
+
+def remove_year_remaster(value):
+    """Remove year/remaster suffixes such as '(2011 Remaster)' from song titles."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    text = re.sub(r"\s*\(\s*\d{4}\s+Remaster(?:ed)?\s*\)\s*$", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*\[\s*\d{4}\s+Remaster(?:ed)?\s*\]\s*$", "", text, flags=re.IGNORECASE)
+    return text.strip()
 
 
 def similarity(left, right):
@@ -218,7 +229,7 @@ class OpenSubsonicClient:
 
     def search_song(self, track):
         """Search the OpenSubsonic server and return the ID of the strongest valid song match."""
-        title = track.get("Name", "")
+        title = remove_year_remaster(track.get("Name", ""))
         artist = track.get("Artist") or track.get("Album Artist", "")
         album = track.get("Album", "")
 
@@ -259,7 +270,7 @@ class OpenSubsonicClient:
         best = None
         best_score = -1.0
         for candidate in candidates:
-            candidate_title = candidate.get("title") or candidate.get("name", "")
+            candidate_title = remove_year_remaster(candidate.get("title") or candidate.get("name", ""))
             candidate_artist = candidate.get("artist", "")
             candidate_album = candidate.get("album", "")
 
@@ -500,13 +511,13 @@ def save_song_cache(path, server_url, songs):
 
 def find_cached_song(track, songs):
     """Find the strongest cached song match using the existing scoring rules."""
-    title = track.get("Name", "")
+    title = remove_year_remaster(track.get("Name", ""))
     artist = track.get("Artist") or track.get("Album Artist", "")
     album = track.get("Album", "")
     best = None
     best_score = -1.0
     for candidate in songs:
-        candidate_title = candidate.get("title") or candidate.get("name", "")
+        candidate_title = remove_year_remaster(candidate.get("title") or candidate.get("name", ""))
         candidate_artist = candidate.get("artist", "")
         candidate_album = candidate.get("album", "")
         title_score = similarity(title, candidate_title)
@@ -526,7 +537,7 @@ def build_song_cache_index(songs):
     by_title = {}
     by_title_artist = {}
     for song in songs:
-        title_key = normalize(song.get("title") or song.get("name", ""))
+        title_key = normalize(remove_year_remaster(song.get("title") or song.get("name", "")))
         artist_key = normalize(song.get("artist", ""))
         if title_key:
             by_title.setdefault(title_key, []).append(song)
@@ -537,7 +548,7 @@ def build_song_cache_index(songs):
 
 def find_cached_song_index(track, index):
     """Find a cached match using indexed title/artist candidates."""
-    title = track.get("Name", "")
+    title = remove_year_remaster(track.get("Name", ""))
     artist = track.get("Artist") or track.get("Album Artist", "")
     album = track.get("Album", "")
     title_key = normalize(title)
@@ -554,7 +565,7 @@ def find_cached_song_index(track, index):
     best = None
     best_score = -1.0
     for candidate in candidates:
-        candidate_title = candidate.get("title") or candidate.get("name", "")
+        candidate_title = remove_year_remaster(candidate.get("title") or candidate.get("name", ""))
         candidate_artist = candidate.get("artist", "")
         candidate_album = candidate.get("album", "")
         title_score = similarity(title, candidate_title)
@@ -601,7 +612,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Create an OpenSubsonic playlist from an iTunes/Apple XML plist"
     )
-    parser.add_argument("xml_file", type=Path, help="Path to the XML playlist file")
+    parser.add_argument("xml_file", nargs="?", type=Path, help="Path to the XML playlist file")
     parser.add_argument("--server", help="OpenSubsonic server URL (or OPENSUBSONIC_URL)")
     parser.add_argument("--username", "--user", help="OpenSubsonic username (or OPENSUBSONIC_USERNAME)")
     parser.add_argument("--password", help="OpenSubsonic password (or OPENSUBSONIC_PASSWORD)")
@@ -640,9 +651,6 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if not args.xml_file.is_file():
-        parser.error(f"XML file not found: {args.xml_file}")
-
     server = args.server or os.getenv("OPENSUBSONIC_URL")
     username = args.username or os.getenv("OPENSUBSONIC_USERNAME")
     password = args.password or os.getenv("OPENSUBSONIC_PASSWORD")
@@ -652,6 +660,28 @@ def main(argv=None):
 
     if args.prompt_password:
         password = getpass.getpass("OpenSubsonic password: ")
+
+    standalone_cache_update = args.update_cache and args.xml_file is None
+    if standalone_cache_update:
+        if not server:
+            parser.error("--server or OPENSUBSONIC_URL is required")
+        if not api_key and (not username or not password):
+            parser.error("provide --api-key, or --username and --password")
+        client = OpenSubsonicClient(server, username, password, api_key, debug=debug)
+        cache_started = time.perf_counter()
+        cache, _ = ensure_song_cache(client, args.cache_file, update=True)
+        cache_elapsed = time.perf_counter() - cache_started
+        message = (
+            f"Updated cache {args.cache_file} with {len(cache['songs'])} songs "
+            f"in {cache_elapsed:.3f}s"
+        )
+        print(colorize(message, use_color, "green"))
+        return 0
+
+    if args.xml_file is None:
+        parser.error("xml_file is required unless --update-cache is used")
+    if not args.xml_file.is_file():
+        parser.error(f"XML file not found: {args.xml_file}")
 
     if not args.dry_run:
         if not server:
