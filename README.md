@@ -56,6 +56,8 @@ The utility can also read these environment variables:
 
 The utility searches the OpenSubsonic server using the track title and artist, then requires close title and artist matches. Unmatched entries are saved as JSON with their original iTunes track fields.
 
+When matching, year/remaster suffixes such as `(2017 Remaster)` or `[2017 Remastered]` are removed from titles. The original title remains unchanged in unmatched JSON output.
+
 Before importing, the utility looks for an existing OpenSubsonic playlist with the destination name. If found, it loads its current songs and skips XML entries that resolve to a song already in that playlist. Otherwise, it creates an empty destination playlist. Newly matched songs are submitted in batches of at most 50 with `updatePlaylist`.
 
 Normal imports use `opensubsonic-song-cache.json` for matching and do not make a search call for each track. If the cache is missing, the utility builds it automatically on the first run. Refresh the server cache explicitly:
@@ -64,6 +66,16 @@ Cache pagination starts with `songCount=10000`. When the server returns fewer so
 
 ```bash
 ./playlist_to_opensubsonic.py "My-Playlist.xml" \
+  --server https://music.example.com \
+  --username alice \
+  --prompt-password \
+  --update-cache
+```
+
+To refresh the cache without parsing or importing a playlist, omit the XML file:
+
+```bash
+./playlist_to_opensubsonic.py \
   --server https://music.example.com \
   --username alice \
   --prompt-password \
