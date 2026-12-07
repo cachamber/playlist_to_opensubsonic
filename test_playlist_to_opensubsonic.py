@@ -255,6 +255,122 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(songs, [])
         self.assertEqual(song_counts, [10000])
 
+    def test_cache_update_uses_configured_page_size(self):
+        client = tool.OpenSubsonicClient(
+            "https://music.example.com",
+            "alice",
+            "secret",
+            cache_page_size=2500,
+        )
+        song_counts = []
+
+        def fake_post(endpoint, params):
+            song_counts.append(params["songCount"])
+            return {
+                "status": "ok",
+                "searchResult3": {
+                    "song": [],
+                },
+            }
+
+        with patch.object(client, "post", side_effect=fake_post):
+            songs = client.update_song_cache()
+
+        self.assertEqual(songs, [])
+        self.assertEqual(song_counts, [2500])
+
+    def test_main_reads_api_key_and_page_size_from_config_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            with config_path.open("w", encoding="utf-8") as output:
+                json.dump(
+                    {
+                        "server": "https://music.example.com",
+                        "api_key": "test-key",
+                        "page_size": 2500,
+                    },
+                    output,
+                )
+            cache = {"server": "https://music.example.com/rest", "songs": [{"id": "42"}]}
+            with patch.object(
+                tool,
+                "ensure_song_cache",
+                return_value=(cache, True),
+            ) as ensure_song_cache:
+                exit_code = tool.main([
+                    "--config", str(config_path),
+                    "--update-cache",
+                ])
+
+        self.assertEqual(exit_code, 0)
+        client = ensure_song_cache.call_args.args[0]
+        self.assertEqual(client.api_key, "test-key")
+        self.assertEqual(client.cache_page_size, 2500)
+
+    def test_main_reads_batch_size_from_config_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            xml_path = Path(directory) / "playlist.xml"
+            with config_path.open("w", encoding="utf-8") as output:
+                json.dump(
+                    {
+                        "server": "https://music.example.com",
+                        "api_key": "test-key",
+                        "batch_size": 2,
+                    },
+                    output,
+                )
+            library = {
+                "Tracks": {
+                    "1": {"Name": "Song One", "Artist": "Artist", "Album": "Album"},
+                    "2": {"Name": "Song Two", "Artist": "Artist", "Album": "Album"},
+                    "3": {"Name": "Song Three", "Artist": "Artist", "Album": "Album"},
+                },
+                "Playlists": [
+                    {
+                        "Name": "Favorites",
+                        "Playlist Items": [{"Track ID": 1}, {"Track ID": 2}, {"Track ID": 3}],
+                    }
+                ],
+            }
+            with xml_path.open("wb") as output:
+                plistlib.dump(library, output)
+
+            cache = {
+                "server": "https://music.example.com/rest",
+                "songs": [
+                    {"id": "101", "title": "Song One", "artist": "Artist", "album": "Album"},
+                    {"id": "102", "title": "Song Two", "artist": "Artist", "album": "Album"},
+                    {"id": "103", "title": "Song Three", "artist": "Artist", "album": "Album"},
+                ],
+            }
+            added_batches = []
+
+            def fake_add_songs(self, playlist_id, song_ids):
+                added_batches.append(list(song_ids))
+                return {"status": "ok"}
+
+            with patch.object(tool, "ensure_song_cache", return_value=(cache, False)):
+                with patch.object(tool.OpenSubsonicClient, "get_playlists", return_value=[]):
+                    with patch.object(
+                        tool.OpenSubsonicClient,
+                        "create_playlist",
+                        return_value={"playlist": {"id": "pl1"}},
+                    ):
+                        with patch.object(
+                            tool.OpenSubsonicClient,
+                            "add_songs",
+                            autospec=True,
+                            side_effect=fake_add_songs,
+                        ):
+                            exit_code = tool.main([
+                                str(xml_path),
+                                "--config", str(config_path),
+                            ])
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual([len(batch) for batch in added_batches], [2, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

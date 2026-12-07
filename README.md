@@ -52,17 +52,43 @@ The utility can also read these environment variables:
 - `OPENSUBSONIC_API_KEY`
 - `OPENSUBSONIC_DEBUG=true`
 
+## Configuration file
+
+By default, the tool reads `playlist_to_opensubsonic.json` when it exists (override with `--config`).
+CLI arguments take priority over environment variables, and environment variables take priority over config file values.
+
+Supported config keys include:
+
+- `server`
+- `username`
+- `password`
+- `api_key`
+- `debug`
+- `page_size` (initial cache page size for `search3` when building/updating the song cache)
+- `batch_size` (songs per `updatePlaylist` request while importing; default `50`)
+
+Example:
+
+```json
+{
+  "server": "https://music.example.com",
+  "api_key": "your-api-key",
+  "page_size": 5000,
+  "batch_size": 50
+}
+```
+
 ## Matching
 
 The utility searches the OpenSubsonic server using the track title and artist, then requires close title and artist matches. Unmatched entries are saved as JSON with their original iTunes track fields.
 
 When matching, year/remaster suffixes such as `(2017 Remaster)` or `[2017 Remastered]` are removed from titles. The original title remains unchanged in unmatched JSON output.
 
-Before importing, the utility looks for an existing OpenSubsonic playlist with the destination name. If found, it loads its current songs and skips XML entries that resolve to a song already in that playlist. Otherwise, it creates an empty destination playlist. Newly matched songs are submitted in batches of at most 50 with `updatePlaylist`.
+Before importing, the utility looks for an existing OpenSubsonic playlist with the destination name. If found, it loads its current songs and skips XML entries that resolve to a song already in that playlist. Otherwise, it creates an empty destination playlist. Newly matched songs are submitted in batches using `batch_size` (default `50`) with `updatePlaylist`.
 
 Normal imports use `opensubsonic-song-cache.json` for matching and do not make a search call for each track. If the cache is missing, the utility builds it automatically on the first run. Refresh the server cache explicitly:
 
-Cache pagination starts with `songCount=10000`. When the server returns fewer songs than requested or rejects a page as too large, the utility lowers the page size and continues.
+Cache pagination starts with `songCount=page_size` from config (default `10000`). When the server returns fewer songs than requested or rejects a page as too large, the utility lowers the page size and continues.
 
 ```bash
 ./playlist_to_opensubsonic.py "My-Playlist.xml" \

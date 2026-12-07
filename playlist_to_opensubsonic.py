@@ -24,6 +24,9 @@ from pathlib import Path
 
 COMMON_VERSION = "1.16.1"
 CLIENT_NAME = "playlist_to_opensubsonic"
+DEFAULT_CONFIG_PATH = Path("playlist_to_opensubsonic.json")
+DEFAULT_CACHE_PAGE_SIZE = 10000
+DEFAULT_BATCH_SIZE = 50
 
 
 class OpenSubsonicError(RuntimeError):
@@ -135,7 +138,15 @@ def parse_subsonic_response(data):
 class OpenSubsonicClient:
     """Small OpenSubsonic client for searching songs and creating playlists."""
 
-    def __init__(self, server, username=None, password=None, api_key=None, debug=False):
+    def __init__(
+        self,
+        server,
+        username=None,
+        password=None,
+        api_key=None,
+        debug=False,
+        cache_page_size=DEFAULT_CACHE_PAGE_SIZE,
+    ):
         """Initialize an OpenSubsonic client and optional debug logging."""
         server = server.rstrip("/")
         self.base_url = server if server.endswith("/rest") else server + "/rest"
@@ -143,6 +154,7 @@ class OpenSubsonicClient:
         self.password = password
         self.api_key = api_key
         self.debug = debug
+        self.cache_page_size = cache_page_size
         self.call_timings = []
 
     def log(self, message):
@@ -376,7 +388,7 @@ class OpenSubsonicClient:
     def update_song_cache(self):
         """Download all songs from the OpenSubsonic server for persistent local matching."""
         songs_by_id = {}
-        page_size = 10000
+        page_size = self.cache_page_size
         offset = 0
         while True:
             params = self.common_parameters()
@@ -614,6 +626,12 @@ def build_parser():
     )
     parser.add_argument("xml_file", nargs="?", type=Path, help="Path to the XML playlist file")
     parser.add_argument("--server", help="OpenSubsonic server URL (or OPENSUBSONIC_URL)")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG_PATH,
+        help="Path to JSON config file (default: playlist_to_opensubsonic.json)",
+    )
     parser.add_argument("--username", "--user", help="OpenSubsonic username (or OPENSUBSONIC_USERNAME)")
     parser.add_argument("--password", help="OpenSubsonic password (or OPENSUBSONIC_PASSWORD)")
     parser.add_argument("--api-key", help="OpenSubsonic API key (or OPENSUBSONIC_API_KEY)")
@@ -645,17 +663,76 @@ def build_parser():
     return parser
 
 
+def load_config(path):
+    """Load JSON configuration from disk when available."""
+    if not path:
+        return {}
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as source:
+            config = json.load(source)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise OpenSubsonicError(f"Could not read config file {path}: {exc}")
+    if not isinstance(config, dict):
+        raise OpenSubsonicError(f"Config file {path} must contain a JSON object")
+    return config
+
+
+def parse_positive_int(value, label):
+    """Convert a value into a positive integer or raise an OpenSubsonicError."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise OpenSubsonicError(f"{label} must be a positive integer")
+    if parsed < 1:
+        raise OpenSubsonicError(f"{label} must be a positive integer")
+    return parsed
+
+
+def parse_bool(value):
+    """Convert common config booleans to True/False."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return bool(value)
+
+
 def main(argv=None):
     """Run the playlist import workflow and return a process exit code."""
     workflow_started = time.perf_counter()
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    server = args.server or os.getenv("OPENSUBSONIC_URL")
-    username = args.username or os.getenv("OPENSUBSONIC_USERNAME")
-    password = args.password or os.getenv("OPENSUBSONIC_PASSWORD")
-    api_key = args.api_key or os.getenv("OPENSUBSONIC_API_KEY")
-    debug = args.debug or os.getenv("OPENSUBSONIC_DEBUG", "").lower() in {"1", "true", "yes"}
+    try:
+        config = load_config(args.config)
+        cache_page_size = parse_positive_int(
+            config.get("page_size", DEFAULT_CACHE_PAGE_SIZE),
+            "config page_size",
+        )
+        batch_size = parse_positive_int(
+            config.get("batch_size", DEFAULT_BATCH_SIZE),
+            "config batch_size",
+        )
+    except OpenSubsonicError as exc:
+        parser.error(str(exc))
+
+    server = args.server or os.getenv("OPENSUBSONIC_URL") or config.get("server")
+    username = args.username or os.getenv("OPENSUBSONIC_USERNAME") or config.get("username")
+    password = args.password or os.getenv("OPENSUBSONIC_PASSWORD") or config.get("password")
+    api_key = args.api_key or os.getenv("OPENSUBSONIC_API_KEY") or config.get("api_key")
+    debug = (
+        args.debug
+        or os.getenv("OPENSUBSONIC_DEBUG", "").lower() in {"1", "true", "yes"}
+        or parse_bool(config.get("debug", False))
+    )
     use_color = args.color
 
     if args.prompt_password:
@@ -667,7 +744,14 @@ def main(argv=None):
             parser.error("--server or OPENSUBSONIC_URL is required")
         if not api_key and (not username or not password):
             parser.error("provide --api-key, or --username and --password")
-        client = OpenSubsonicClient(server, username, password, api_key, debug=debug)
+        client = OpenSubsonicClient(
+            server,
+            username,
+            password,
+            api_key,
+            debug=debug,
+            cache_page_size=cache_page_size,
+        )
         cache_started = time.perf_counter()
         cache, _ = ensure_song_cache(client, args.cache_file, update=True)
         cache_elapsed = time.perf_counter() - cache_started
@@ -714,7 +798,14 @@ def main(argv=None):
     if args.dry_run:
         client = None
         if server and (api_key or (username and password)):
-            client = OpenSubsonicClient(server, username, password, api_key, debug=debug)
+            client = OpenSubsonicClient(
+                server,
+                username,
+                password,
+                api_key,
+                debug=debug,
+                cache_page_size=cache_page_size,
+            )
         if debug:
             auth_method = "API key" if api_key else "password token" if username and password else "not configured"
             print(f"[debug] Dry-run authentication method: {auth_method}", file=sys.stderr)
@@ -729,7 +820,14 @@ def main(argv=None):
         ))
         return 0
 
-    client = OpenSubsonicClient(server, username, password, api_key, debug=debug)
+    client = OpenSubsonicClient(
+        server,
+        username,
+        password,
+        api_key,
+        debug=debug,
+        cache_page_size=cache_page_size,
+    )
     if debug:
         auth_method = "API key" if api_key else "password token"
         print(
@@ -774,7 +872,6 @@ def main(argv=None):
     already_present_count = 0
     search_elapsed = 0.0
     pending_song_ids = []
-    batch_size = 50
     existing_song_ids = set()
     playlist_id = None
 
